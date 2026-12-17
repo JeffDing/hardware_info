@@ -169,6 +169,12 @@ class NPUInfoCollector:
             elif chip_name:
                 npu["型号"] = chip_name
 
+            # 具体芯片型号: 芯片名_Chip Version(如 Ascend910C_9382), 紧跟"型号"显示,
+            # 便于区分同一系列下的具体芯片版本; Chip Version 缺失时不追加
+            chip_model = self._build_chip_model(chip_name, chip_type, chip_version)
+            if chip_model:
+                self._attach_chip_model(npu, chip_model)
+
             # 产品类型: 旧版取自product查询(Atlas 300I Duo), 新版950用board的Product Name
             if product_name and "产品类型" not in npu:
                 npu["产品类型"] = product_name
@@ -293,6 +299,42 @@ class NPUInfoCollector:
         if match:
             return match.group(1)
         return None
+
+    @staticmethod
+    def _build_chip_model(chip_name: Optional[str], chip_type: Optional[str],
+                          chip_version: Optional[str]) -> Optional[str]:
+        """拼接具体芯片型号: 芯片名_Chip Version (如 Ascend910C_9382)
+
+        Chip Name 已自带版本后缀(如 Ascend910C_9382)时不重复拼接;
+        Chip Name 与 Chip Type 都不存在或 Chip Version 为空时返回 None, 不显示该字段
+        """
+        if not chip_version:
+            return None
+        base = chip_name or chip_type
+        if not base:
+            return None
+        # 旧版 Chip Type/Chip Name 分列(如 Ascend / 310P3), 组合成完整芯片名
+        if chip_type and chip_name and chip_type not in chip_name:
+            base = f"{chip_type}{chip_name}"
+        suffix = f"_{chip_version}"
+        if base.endswith(suffix):
+            return base
+        return f"{base}{suffix}"
+
+    @staticmethod
+    def _attach_chip_model(npu: Dict[str, str], chip_model: str):
+        """把"芯片型号"插入到"型号"之后，保持报告字段顺序稳定"""
+        npu.pop("芯片型号", None)
+        if "型号" not in npu:
+            npu["芯片型号"] = chip_model
+            return
+        ordered: Dict[str, str] = {}
+        for key, value in npu.items():
+            ordered[key] = value
+            if key == "型号":
+                ordered["芯片型号"] = chip_model
+        npu.clear()
+        npu.update(ordered)
 
     def _format_mb(self, mb: int) -> str:
         """格式化MB为可读格式"""
