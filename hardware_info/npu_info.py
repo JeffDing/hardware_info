@@ -28,6 +28,9 @@ class NPUInfoCollector:
         # 方法2: 查询设备文件
         self._detect_via_device_files()
 
+        # 方法3: torch_npu设备属性补充(L2缓存、Cube/向量核心数等)
+        self._enrich_via_torch_npu()
+
         return self.npus
 
     def _detect_via_npu_smi(self):
@@ -274,6 +277,26 @@ class NPUInfoCollector:
             if hbm_bw:
                 npu["HBM带宽使用率"] = f"{hbm_bw}%"
 
+        # 芯片资源细节: AI CPU/control CPU/data CPU数量 (npu-smi info -t cpu-num-cfg)
+        cpu_num_info = self._run_npu_smi_type('cpu-num-cfg', card_id, chip_id)
+        if cpu_num_info:
+            aicpu_num = self._extract_field(cpu_num_info, r'Current\s*AI\s*CPU\s*number\s*:\s*(\d+)')
+            ctrlcpu_num = self._extract_field(cpu_num_info, r'Current\s*control\s*CPU\s*number\s*:\s*(\d+)')
+            datacpu_num = self._extract_field(cpu_num_info, r'Current\s*data\s*CPU\s*number\s*:\s*(\d+)')
+            if aicpu_num:
+                npu["AI CPU数量"] = aicpu_num
+            if ctrlcpu_num:
+                npu["控制CPU数量"] = ctrlcpu_num
+            if datacpu_num:
+                npu["Data CPU数量"] = datacpu_num
+
+        # 芯片常用信息: 额定功耗 (npu-smi info -t common)
+        common_info = self._run_npu_smi_type('common', card_id, chip_id)
+        if common_info:
+            rated_power = self._extract_field(common_info, r'Rated\s*Power\s*Dissipation\(W\)\s*:\s*([\d.]+)')
+            if rated_power:
+                npu["额定功耗"] = f"{rated_power} W"
+
     def _run_npu_smi_type(self, type_name: str, card_id: str, chip_id: str) -> Optional[str]:
         """运行npu-smi info -t type -i card [-c chip]
         部分设备(如Ascend 950单芯片)不支持-c参数, 自动降级为仅-i重试
@@ -394,3 +417,52 @@ class NPUInfoCollector:
                         break
         except (IOError, OSError):
             pass
+
+    def _enrich_via_torch_npu(self):
+        """通过torch_npu获取设备属性, 补充L2缓存、Cube/向量核心数等芯片细节
+
+        torch_npu.npu.get_device_properties 返回 name/total_memory/cube_core_num/
+        vector_core_num/L2_cache_size(L2_cache_size单位为字节)。torch_npu未安装或
+        查询失败时静默跳过, 不影响npu-smi路径的结果
+        """
+        try:
+            import torch_npu
+            npu_mod = torch_npu.npu
+            device_count = npu_mod.device_count()
+        except Exception:
+            return
+
+        for device_id in range(device_count):
+            try:
+                props = npu_mod.get_device_properties(device_id)
+            except Exception:
+                continue
+
+            # 按NPU ID匹配npu-smi已发现的设备; npu-smi完全失败时由torch_npu补建条目
+            npu = next((n for n in self.npus if n.get("NPU ID") == str(device_id)), None)
+            if npu is None and not self.npus:
+                npu = {"NPU ID": str(device_id), "厂商": "华为"}
+                self.npus.append(npu)
+            if npu is None:
+                continue
+
+            # SoC名称(如 Ascend910_9392), npu-smi缺失型号时兜底
+            soc_name = getattr(props, 'name', None)
+            if soc_name and "型号" not in npu:
+                npu["型号"] = soc_name
+
+            l2_size = getattr(props, 'L2_cache_size', 0) or 0
+            if l2_size > 0:
+                npu["L2缓存"] = self._format_mb(int(l2_size) // (1024 * 1024))
+
+            cube_core_num = getattr(props, 'cube_core_num', 0) or 0
+            if cube_core_num > 0:
+                npu["Cube核心数"] = str(cube_core_num)
+
+            vector_core_num = getattr(props, 'vector_core_num', 0) or 0
+            if vector_core_num > 0:
+                npu["向量核心数"] = str(vector_core_num)
+
+            total_memory = getattr(props, 'total_memory', 0) or 0
+            if total_memory > 0 and "HBM容量" not in npu:
+                npu["HBM容量"] = self._format_mb(int(total_memory) // (1024 * 1024))

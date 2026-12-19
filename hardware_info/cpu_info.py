@@ -244,6 +244,38 @@ class CPUInfoCollector:
         if numa_match:
             self.info["NUMA节点数"] = numa_match.group(1).strip()
 
+        # 拓扑细节: 架构、逻辑核数、Socket数、每颗核数、每核线程数
+        arch_match = re.search(r'Architecture:\s*(.+)', output)
+        if arch_match:
+            self.info["架构"] = arch_match.group(1).strip()
+        cpus_match = re.search(r'CPU\(s\):\s*(\d+)', output)
+        if cpus_match:
+            self.info["逻辑核数"] = cpus_match.group(1).strip()
+        sockets_match = re.search(r'Socket\(s\):\s*(\d+)', output)
+        if sockets_match:
+            self.info["Socket数量"] = sockets_match.group(1).strip()
+        cores_match = re.search(r'Core\(s\) per socket:\s*(\d+)', output)
+        if cores_match:
+            self.info["每颗核心数"] = cores_match.group(1).strip()
+        threads_match = re.search(r'Thread\(s\) per core:\s*(\d+)', output)
+        if threads_match:
+            self.info["每核线程数"] = threads_match.group(1).strip()
+
+        # 缓存细节: /proc/cpuinfo未提供时(部分ARM机器无缓存行)用lscpu补齐,
+        # 值形如 "64 MiB (2 instances)" 括号内为每路的缓存实例数
+        lscpu_cache = {
+            "L1数据缓存": r'L1d cache:\s*(.+)',
+            "L1指令缓存": r'L1i cache:\s*(.+)',
+            "L2缓存": r'L2 cache:\s*(.+)',
+            "L3缓存": r'L3 cache:\s*(.+)',
+        }
+        for key, pattern in lscpu_cache.items():
+            if key in self.info:
+                continue
+            cache_match = re.search(pattern, output)
+            if cache_match:
+                self.info[key] = cache_match.group(1).strip()
+
     def _parse_dmidecode_output(self, output: str):
         """解析dmidecode输出"""
         # 提取制造商

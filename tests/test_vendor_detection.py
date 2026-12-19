@@ -506,5 +506,165 @@ class TestNPUChipModel(unittest.TestCase):
         self.assertEqual(keys.index("芯片型号"), keys.index("型号") + 1)
 
 
+class TestNPUChipResources(unittest.TestCase):
+    """NPU芯片资源细节（AI CPU数量、额定功耗等）测试"""
+
+    def test_chip_resources_collected(self):
+        from hardware_info.npu_info import NPUInfoCollector
+
+        fake_outputs = {
+            'cpu-num-cfg': (
+                "        Current AI CPU number          : 1\n"
+                "        Current control CPU number     : 3\n"
+                "        Current data CPU number        : 0\n"
+            ),
+            'common': (
+                "        NPU ID                         : 0\n"
+                "        Aicore Usage Rate(%)           : 0\n"
+                "        Rated Power Dissipation(W)     : 400.0\n"
+            ),
+        }
+
+        def fake_run(type_name, card_id, chip_id):
+            return fake_outputs.get(type_name)
+
+        collector = NPUInfoCollector()
+        npu = {"NPU ID": "0", "型号": "Ascend910C", "芯片型号": "Ascend910C_9382"}
+        with patch.object(NPUInfoCollector, "_run_npu_smi_type", side_effect=fake_run):
+            collector._query_npu_details(npu)
+
+        self.assertEqual(npu["AI CPU数量"], "1")
+        self.assertEqual(npu["控制CPU数量"], "3")
+        self.assertEqual(npu["Data CPU数量"], "0")
+        self.assertEqual(npu["额定功耗"], "400.0 W")
+
+    def test_chip_resources_absent(self):
+        """查询不到cpu-num-cfg/common时不添加对应字段"""
+        from hardware_info.npu_info import NPUInfoCollector
+
+        collector = NPUInfoCollector()
+        npu = {"NPU ID": "0", "型号": "Ascend910C"}
+        with patch.object(NPUInfoCollector, "_run_npu_smi_type", return_value=None):
+            collector._query_npu_details(npu)
+
+        self.assertNotIn("AI CPU数量", npu)
+        self.assertNotIn("控制CPU数量", npu)
+        self.assertNotIn("Data CPU数量", npu)
+        self.assertNotIn("额定功耗", npu)
+
+
+class TestCPUTopology(unittest.TestCase):
+    """CPU拓扑与缓存细节（lscpu）测试"""
+
+    FAKE_LSCPU = (
+        "Architecture:        aarch64\n"
+        "CPU(s):              192\n"
+        "NUMA node(s):        4\n"
+        "Vendor ID:           ARM\n"
+        "Model name:          Kunpeng-920\n"
+        "Socket(s):           2\n"
+        "Core(s) per socket:  48\n"
+        "Thread(s) per core:  2\n"
+        "L1d cache:           64 KiB (48 instances)\n"
+        "L1i cache:           64 KiB (48 instances)\n"
+        "L2 cache:            512 KiB (48 instances)\n"
+        "L3 cache:            32 MiB (2 instances)\n"
+    )
+
+    def test_lscpu_topology_parsed(self):
+        from hardware_info.cpu_info import CPUInfoCollector
+
+        collector = CPUInfoCollector()
+        collector._parse_lscpu_output(self.FAKE_LSCPU)
+
+        self.assertEqual(collector.info["架构"], "aarch64")
+        self.assertEqual(collector.info["逻辑核数"], "192")
+        self.assertEqual(collector.info["Socket数量"], "2")
+        self.assertEqual(collector.info["每颗核心数"], "48")
+        self.assertEqual(collector.info["每核线程数"], "2")
+        self.assertEqual(collector.info["NUMA节点数"], "4")
+
+    def test_lscpu_cache_fill_only_missing(self):
+        """/proc/cpuinfo已有缓存值时lscpu不覆盖，缺失时补齐"""
+        from hardware_info.cpu_info import CPUInfoCollector
+
+        collector = CPUInfoCollector()
+        collector.info["L1数据缓存"] = "来自cpuinfo的值"
+        collector._parse_lscpu_output(self.FAKE_LSCPU)
+
+        self.assertEqual(collector.info["L1数据缓存"], "来自cpuinfo的值")
+        self.assertEqual(collector.info["L2缓存"], "512 KiB (48 instances)")
+        self.assertEqual(collector.info["L3缓存"], "32 MiB (2 instances)")
+
+
+class FakeTorchNpuProps:
+    """模拟 torch_npu 的 _NPUDeviceProperties"""
+
+    def __init__(self, name='Ascend910_9392', total_memory=68719476736,
+                 cube_core_num=24, vector_core_num=48, l2_cache_size=201326592):
+        self.name = name
+        self.total_memory = total_memory
+        self.cube_core_num = cube_core_num
+        self.vector_core_num = vector_core_num
+        self.L2_cache_size = l2_cache_size
+
+
+class TestNPUL2CacheViaTorchNpu(unittest.TestCase):
+    """通过torch_npu获取L2缓存/Cube核心数/向量核心数测试"""
+
+    def _install_fake_torch_npu(self, props_list):
+        import sys
+        from unittest.mock import MagicMock
+        fake_npu_mod = MagicMock()
+        fake_npu_mod.device_count.return_value = len(props_list)
+        fake_npu_mod.get_device_properties.side_effect = props_list
+        fake_torch_npu = MagicMock()
+        fake_torch_npu.npu = fake_npu_mod
+        return patch.dict(sys.modules, {'torch_npu': fake_torch_npu})
+
+    def test_l2_cache_and_cores_collected(self):
+        from hardware_info.npu_info import NPUInfoCollector
+
+        collector = NPUInfoCollector()
+        collector.npus = [{"NPU ID": "0", "型号": "Ascend910C", "芯片型号": "Ascend910C_9382"}]
+        with self._install_fake_torch_npu([FakeTorchNpuProps()]):
+            collector._enrich_via_torch_npu()
+
+        npu = collector.npus[0]
+        # 201326592 bytes = 192 MB
+        self.assertEqual(npu["L2缓存"], "192 MB")
+        self.assertEqual(npu["Cube核心数"], "24")
+        self.assertEqual(npu["向量核心数"], "48")
+        # npu-smi已有型号时不被torch_npu的SoC名覆盖
+        self.assertEqual(npu["型号"], "Ascend910C")
+
+    def test_torch_npu_creates_entry_when_npu_smi_failed(self):
+        """npu-smi完全失败时由torch_npu补建设备条目"""
+        from hardware_info.npu_info import NPUInfoCollector
+
+        collector = NPUInfoCollector()
+        with self._install_fake_torch_npu([FakeTorchNpuProps()]):
+            collector._enrich_via_torch_npu()
+
+        self.assertEqual(len(collector.npus), 1)
+        npu = collector.npus[0]
+        self.assertEqual(npu["型号"], "Ascend910_9392")
+        self.assertEqual(npu["HBM容量"], "64 GB")
+        self.assertEqual(npu["L2缓存"], "192 MB")
+
+    def test_torch_npu_absent_is_silent(self):
+        """torch_npu未安装时静默跳过, 不抛异常"""
+        import sys
+        from hardware_info.npu_info import NPUInfoCollector
+
+        collector = NPUInfoCollector()
+        collector.npus = [{"NPU ID": "0", "型号": "Ascend910C"}]
+        with patch.dict(sys.modules, {'torch_npu': None}):
+            collector._enrich_via_torch_npu()
+
+        self.assertEqual(collector.npus[0]["型号"], "Ascend910C")
+        self.assertNotIn("L2缓存", collector.npus[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
