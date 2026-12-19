@@ -460,6 +460,51 @@ class TestNPUChipModel(unittest.TestCase):
         self.assertNotIn("芯片型号", npu)
         self.assertNotIn("芯片版本", npu)
 
+    FAKE_BOARD_910C_A3 = (
+        "        NPU ID                         : 0\n"
+        "        Chip ID                        : 0\n"
+        "        Chip Name                      : Ascend910C\n"
+        "        NPU Name                      : 9382\n"
+        "        Chip Version                   : V1\n"
+        "        Board ID                       : 0x0000\n"
+        "        Firmware Version               : 1.0.0\n"
+    )
+
+    def test_build_chip_model_with_npu_name(self):
+        """Atlas A3(910C/910_93系列): 优先用NPU Name拼接, Chip Version=V1不参与"""
+        from hardware_info.npu_info import NPUInfoCollector
+        build = NPUInfoCollector._build_chip_model
+        self.assertEqual(build("Ascend910C", None, "V1", "9382"), "Ascend910C_9382")
+        self.assertEqual(build("Ascend910", None, "V1", "9382"), "Ascend910_9382")
+        # Chip Name 已自带 NPU Name 后缀 -> 不重复拼接
+        self.assertEqual(build("Ascend910_9382", None, "V1", "9382"), "Ascend910_9382")
+
+    def test_skip_placeholder_v1_chip_version(self):
+        """Chip Version=V1 为占位版本, 无区分意义, 不拼接(避免Ascend910B4_V1这类显示)"""
+        from hardware_info.npu_info import NPUInfoCollector
+        build = NPUInfoCollector._build_chip_model
+        self.assertIsNone(build("Ascend910B4", "Ascend", "V1"))
+        self.assertIsNone(build("Ascend910B4", "Ascend", "v1"))
+        # 无NPU Name也无其他版本标识 -> 不生成
+        self.assertIsNone(build("Ascend910B4", "Ascend", None))
+
+    def test_chip_model_from_a3_board_output(self):
+        """910C(A3)板卡输出含NPU Name时, 芯片型号显示为 Ascend910C_9382 而非 Ascend910C_V1"""
+        from hardware_info.npu_info import NPUInfoCollector
+
+        def fake_run(type_name, card_id, chip_id):
+            return self.FAKE_BOARD_910C_A3 if type_name == 'board' else None
+
+        collector = NPUInfoCollector()
+        npu = {"NPU ID": "0", "型号": "Ascend910C", "健康状态": "OK"}
+        with patch.object(NPUInfoCollector, "_run_npu_smi_type", side_effect=fake_run):
+            collector._query_npu_details(npu)
+
+        self.assertEqual(npu["芯片型号"], "Ascend910C_9382")
+        self.assertEqual(npu["NPU名称"], "9382")
+        keys = list(npu.keys())
+        self.assertEqual(keys.index("芯片型号"), keys.index("型号") + 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

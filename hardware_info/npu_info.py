@@ -169,9 +169,10 @@ class NPUInfoCollector:
             elif chip_name:
                 npu["型号"] = chip_name
 
-            # 具体芯片型号: 芯片名_Chip Version(如 Ascend910C_9382), 紧跟"型号"显示,
-            # 便于区分同一系列下的具体芯片版本; Chip Version 缺失时不追加
-            chip_model = self._build_chip_model(chip_name, chip_type, chip_version)
+            # 具体芯片型号: 紧跟"型号"显示, 便于区分同一系列下的具体芯片;
+            # Atlas A3(910C/910_93系列)有NPU Name字段(如9382), 用Chip Name_NPU Name拼接;
+            # 其他系列无NPU Name时回退用Chip Version, V1这类占位版本跳过不显示
+            chip_model = self._build_chip_model(chip_name, chip_type, chip_version, npu_name)
             if chip_model:
                 self._attach_chip_model(npu, chip_model)
 
@@ -302,21 +303,33 @@ class NPUInfoCollector:
 
     @staticmethod
     def _build_chip_model(chip_name: Optional[str], chip_type: Optional[str],
-                          chip_version: Optional[str]) -> Optional[str]:
-        """拼接具体芯片型号: 芯片名_Chip Version (如 Ascend910C_9382)
+                          chip_version: Optional[str],
+                          npu_name: Optional[str] = None) -> Optional[str]:
+        """拼接具体芯片型号, 紧跟"型号"显示
 
-        Chip Name 已自带版本后缀(如 Ascend910C_9382)时不重复拼接;
-        Chip Name 与 Chip Type 都不存在或 Chip Version 为空时返回 None, 不显示该字段
+        Atlas A3(910C/910_93系列)的board输出无Chip Type但有NPU Name(如9382),
+        官方SoC命名规则为 Chip Name_NPU Name (如 Ascend910C_9382 / Ascend910_9382);
+        该系列Chip Version固定为V1, 无区分意义, 不参与拼接。
+        其他系列(如910B)无NPU Name, 回退用Chip Version, 但V1这类占位版本同样跳过。
+        芯片名与版本标识都不存在时返回 None, 不显示该字段
         """
-        if not chip_version:
-            return None
         base = chip_name or chip_type
         if not base:
             return None
         # 旧版 Chip Type/Chip Name 分列(如 Ascend / 310P3), 组合成完整芯片名
         if chip_type and chip_name and chip_type not in chip_name:
             base = f"{chip_type}{chip_name}"
-        suffix = f"_{chip_version}"
+
+        # 优先使用NPU Name作为具体型号标识(Atlas A3系列)
+        if npu_name:
+            version = npu_name
+        elif chip_version and chip_version.upper() != 'V1':
+            # Chip Version为V1时无区分意义, 不拼接(避免显示Ascend910C_V1这类信息)
+            version = chip_version
+        else:
+            return None
+
+        suffix = f"_{version}"
         if base.endswith(suffix):
             return base
         return f"{base}{suffix}"
