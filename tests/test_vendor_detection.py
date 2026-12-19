@@ -652,6 +652,25 @@ class TestNPUL2CacheViaTorchNpu(unittest.TestCase):
         self.assertEqual(npu["HBM容量"], "64 GB")
         self.assertEqual(npu["L2缓存"], "192 MB")
 
+    def test_positional_match_when_npu_id_mismatch(self):
+        """npu-smi的NPU ID与torch设备编号不一致时(如A3双die卡共用NPU ID 4)，按顺序对齐"""
+        from hardware_info.npu_info import NPUInfoCollector
+
+        collector = NPUInfoCollector()
+        collector.npus = [
+            {"NPU ID": "4", "型号": "Ascend910", "芯片型号": "Ascend910_9362"},
+            {"NPU ID": "4", "型号": "Ascend910", "芯片型号": "Ascend910_9362"},
+        ]
+        with self._install_fake_torch_npu([FakeTorchNpuProps(), FakeTorchNpuProps()]):
+            collector._enrich_via_torch_npu()
+
+        for npu in collector.npus:
+            self.assertEqual(npu["L2缓存"], "192 MB")
+            self.assertEqual(npu["Cube核心数"], "24")
+            self.assertEqual(npu["向量核心数"], "48")
+        # npu-smi已有型号不被覆盖
+        self.assertEqual(collector.npus[0]["型号"], "Ascend910")
+
     def test_torch_npu_absent_is_silent(self):
         """torch_npu未安装时静默跳过, 不抛异常"""
         import sys

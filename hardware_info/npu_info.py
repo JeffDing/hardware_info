@@ -432,17 +432,24 @@ class NPUInfoCollector:
         except Exception:
             return
 
+        # npu-smi的NPU ID与torch设备编号可能不一致(如A3双die卡两die共用一个NPU ID,
+        # 编号也可能不从0开始), 数量一致时按顺序对齐, 否则按NPU ID匹配
+        positional = 0 < len(self.npus) == device_count
+
         for device_id in range(device_count):
             try:
                 props = npu_mod.get_device_properties(device_id)
             except Exception:
                 continue
 
-            # 按NPU ID匹配npu-smi已发现的设备; npu-smi完全失败时由torch_npu补建条目
-            npu = next((n for n in self.npus if n.get("NPU ID") == str(device_id)), None)
-            if npu is None and not self.npus:
-                npu = {"NPU ID": str(device_id), "厂商": "华为"}
-                self.npus.append(npu)
+            # npu-smi完全失败时由torch_npu补建条目
+            if positional:
+                npu = self.npus[device_id]
+            else:
+                npu = next((n for n in self.npus if n.get("NPU ID") == str(device_id)), None)
+                if npu is None and not self.npus:
+                    npu = {"NPU ID": str(device_id), "厂商": "华为"}
+                    self.npus.append(npu)
             if npu is None:
                 continue
 
